@@ -2,21 +2,14 @@
 """
 DNS Server - Version 4
 Forwarding legitimate DNS queries to upstream DNS (Google 8.8.8.8)
-Only blocking specific domains (actual ad/tracker domains list to be added later)
+Blocking domain based on SteveBlacks blocklist
 """
 
 import socket 
 from dnslib import DNSRecord, DNSHeader, RR, A, QTYPE
+import blocklists.manager as bl_manager
 
-
-# Temporary blocklist for testing 
-# Later will load from /blocklists/blocklist.txt or something 
-blocklist = {
-    'ads.google.com.',
-    'doubleclick.net.',
-    'googleadservices. com.',
-    'ads.youtube.com.',
-}
+blocklist = bl_manager.load_blocklist('blocklists/lists/ads.txt')
 
 
 # Moved the dict to outside of the function because the comments are crowding the code a little bit 
