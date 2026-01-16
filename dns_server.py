@@ -1,16 +1,65 @@
 #!/usr/bin/env python3
 """
-Mininam DNS server - Learning Project
-The server just listens for DNS queries and prints them out
+DNS Server - Version 3(forgot to update in the last one but whatever. -_-)
+Answering the queries now instead of just listening and printing(1st ver) or parsing and printing(2nd ver) (Both useless, this one will be a little less useless I think) 
 """
 
 import socket 
-from dnslib import DNSRecord
+from dnslib import DNSRecord, DNSHeader, RR, A, QTYPE
+
+# Moved the dict to outside of the function because the comments are crowding the code a little bit 
+type_names = {
+    1: 'A',          # "What's the IPv4 address?" (most common)
+    28: 'AAAA',      # "What's the IPv6 address?" (newer internet)
+    5: 'CNAME',      # "Is this domain an alias for another domain?"
+    12: 'PTR',       # "What domain name belongs to this IP address?" (reverse lookup)
+    2: 'NS',         # "Which servers manage this domain?"
+    15: 'MX',        # "Where should I send email for this domain?"
+    6: 'SOA',        # "Who's in charge of this domain?" (admin info)
+    16: 'TXT',       # "Any text notes about this domain?" (used for verification)
+} # Common DNS query types, IANA DNS Parameters registry has all of them apparently, got this list from bluecatnetwork or something 
 
 # DNS Protocol Basics - Reminders for myself
 # - DNS messages are sent over UDP (usually) on port 53 
 # - Client sends a query packet asking "what is the IP for domain x?(like mozilla.org or google.com)"
 # - Server responds with an answer packet containing the IP address for that domain
+
+def create_dns_response(dns_query, ip_address):
+    """
+    Creates a DNS response packet
+
+    Args:
+        dns_query (DNSRecord): The original DNS query
+        ip_address (str): The IP address to respond with(return)
+
+    Returns:
+        bytes: The DNS response packet in bytes ready to send 
+    """
+    # Create a response based on the query 
+    # Copy the querys ID so the client knows the response matches their question(Unrelated but I think I understand the requests library better now)
+    response = DNSRecord(
+        DNSHeader(
+            id=dns_query.header.id, # Match the query ID
+            qr = 1,               # QR=1 means this is a response (not a query) Difference between query and response > query = question, response = answer(obviously, 0 reason to specify this)
+            aa = 1,               # AA=1 means authoritative(like sudo? idk if thats the case)
+            ra = 1                # RA=1 means recursion is available(Allows to ask others)
+        ),
+        q = dns_query.q # Echo back the original question
+    )
+
+    # Add the answer (the IP address)
+    # RR = Resource Record(the answer to the question > query/response(again, obvious))
+    # A = Address record (Ipv4)
+    response.add_answer(
+        RR(
+            rname=dns_query.q.qname, # The domain name being queried(or asked about)
+            rtype=QTYPE.A,          # Type A query (IPv4 address)
+            rdata=A(ip_address),   # The actual IP address to return 
+            ttl=60                # TTL = Time to live (how long the client can cache this response) in seconds
+        )
+    )
+
+    return response.pack() # Convert the DNSRecord to bytes for sending over the network
 
 def start_dns_server():
     """
@@ -44,16 +93,6 @@ def start_dns_server():
             query_type = dns_query.q.qtype # qtype = query type (A, AAAA, etc)
 
             # Convert query type number to name(or string)
-            type_names = {
-                1: 'A',          # "What's the IPv4 address?" (most common)
-                28: 'AAAA',      # "What's the IPv6 address?" (newer internet)
-                5: 'CNAME',      # "Is this domain an alias for another domain?"
-                12: 'PTR',       # "What domain name belongs to this IP address?" (reverse lookup)
-                2: 'NS',         # "Which servers manage this domain?"
-                15: 'MX',        # "Where should I send email for this domain?"
-                6: 'SOA',        # "Who's in charge of this domain?" (admin info)
-                16: 'TXT',       # "Any text notes about this domain?" (used for verification)
-            } # Common DNS query types, IANA DNS Parameters registry has all of them apparently, got this list from bluecatnetwork or something 
             query_type_name  = type_names.get(query_type, f'Type {query_type}') # Imagine doing this without the dnslib lol 
 
             # Print the query info
@@ -62,7 +101,17 @@ def start_dns_server():
             print(f"  Type: {query_type_name}")
             print(f"  Packet size : {len(data)} bytes\n") # \n instead of a new print() because that was retarded and idk why i did that before
 
-            #TODO: Send a DNS response (idk how yet)
+            # For now, return a fake ip address for all queries
+            # This will block everything (all domains point to nowhere)
+            fake_ip = "0.0.0.0" # 0.0.0.0 = nowhere = blocked 
+
+            # Create and send DNS response(Only for A type queries for now)
+            if query_type == 1: # Type A query(IPv4), qtype 1 = A
+                response= create_dns_response(dns_query, fake_ip)
+                server_socket.sendto(response, client_address) # sendto(data, address)
+                print(f"  Responded with fake IP {fake_ip}")
+            else:
+                print(f"  Unsupported query type {query_type_name}, no response sent.\n")
 
         except Exception as e:
             print(f"Error parsing DNS query from {client_address}: {e}")
@@ -107,3 +156,15 @@ if __name__ == "__main__":
 # dig @127.0.0.1 google.com
 # dig @127.0.0.1 youtube.com
 # dig @127.0.0.1 github.com
+
+# Tested different query types with dig for the unsupported type response part 
+# AAAA (IPv6)
+# dig @127.0.0.1 google.com AAAA
+#  (Mail servers)
+# dig @127.0.0.1 google.com MX
+# TXT (Text records)
+# dig @127.0.0.1 google.com TXT
+# NS (Name servers)
+# dig @127.0.0.1 google.com NS
+# CNAME (Alias)
+# dig @127.0.0.1 www.github.com CNAME
