@@ -5,6 +5,7 @@ The server just listens for DNS queries and prints them out
 """
 
 import socket 
+from dnslib import DNSRecord
 
 # DNS Protocol Basics - Reminders for myself
 # - DNS messages are sent over UDP (usually) on port 53 
@@ -35,19 +36,42 @@ def start_dns_server():
         #recvfrom() returns data (data, client_address) 
         data, client_address = server_socket.recvfrom(512) # Why 512? DNS over UDP has a max size of 512 bytes unless EDNS is used, recv uses buffer size as parameter
 
-        print(f"Received DNS query from {client_address[0]}:{client_address[1]}") # Why [0] and [1]? client_address is a tuple (IP, port). like i said earlier but FORGOT. recvfrom(DATA, ADRESS), so a tuple. 
-        print(f"Raw data length: {len(data)} bytes")
-        print(f"Raw data (hex): {data.hex()[:100]}") # Print first 100 chars of hex representation of data, also first 50 bytes(2 chars per byte)
+        try: 
+            # Parse the DNS query using dnslib
+            dns_query = DNSRecord.parse(data)
+            # Extract the domain name being queried 
+            domain = str(dns_query.q.qname) # qname = query name, dns_query.q = first question in the query
+            query_type = dns_query.q.qtype # qtype = query type (A, AAAA, etc)
 
-        print() # Just a newline for better readability
+            # Convert query type number to name(or string)
+            type_names = {
+                1: 'A',          # "What's the IPv4 address?" (most common)
+                28: 'AAAA',      # "What's the IPv6 address?" (newer internet)
+                5: 'CNAME',      # "Is this domain an alias for another domain?"
+                12: 'PTR',       # "What domain name belongs to this IP address?" (reverse lookup)
+                2: 'NS',         # "Which servers manage this domain?"
+                15: 'MX',        # "Where should I send email for this domain?"
+                6: 'SOA',        # "Who's in charge of this domain?" (admin info)
+                16: 'TXT',       # "Any text notes about this domain?" (used for verification)
+            } # Common DNS query types, IANA DNS Parameters registry has all of them apparently, got this list from bluecatnetwork or something 
+            query_type_name  = type_names.get(query_type, f'Type {query_type}') # Imagine doing this without the dnslib lol 
 
-        # TODO: Parse DNS query and send a response
+            # Print the query info
+            print(f"  Query from {client_address[0]}:{client_address[1]}") # Tuple with (IP, port)
+            print(f"  Domain: {domain}") 
+            print(f"  Type: {query_type_name}")
+            print(f"  Packet size : {len(data)} bytes\n") # \n instead of a new print() because that was retarded and idk why i did that before
+
+            #TODO: Send a DNS response (idk how yet)
+
+        except Exception as e:
+            print(f"Error parsing DNS query from {client_address}: {e}")
+            print(f"Raw data: {data.hex()}") 
 
 if __name__ == "__main__":
     print("=" * 50)
     print("DNS Adblocker - Learning version")
-    print("=" * 50)
-    print() # Again, better readability etc 
+    print("=" * 50 + "\n") # Same as before, the print was retarded
 
     try:
         start_dns_server()
@@ -77,3 +101,9 @@ if __name__ == "__main__":
 # So the query asks: "What is the IPv4 address for google.com?" 
 
 # Next step: Extract and print the domain name from the DNS query packet (will use dnslib)
+
+
+# Used different dig commands this time for the domain and query types
+# dig @127.0.0.1 google.com
+# dig @127.0.0.1 youtube.com
+# dig @127.0.0.1 github.com
