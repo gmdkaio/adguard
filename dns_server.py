@@ -1,11 +1,23 @@
 #!/usr/bin/env python3
 """
-DNS Server - Version 3(forgot to update in the last one but whatever. -_-)
-Answering the queries now instead of just listening and printing(1st ver) or parsing and printing(2nd ver) (Both useless, this one will be a little less useless I think) 
+DNS Server - Version 4
+Forwarding legitimate DNS queries to upstream DNS (Google 8.8.8.8)
+Only blocking specific domains (actual ad/tracker domains list to be added later)
 """
 
 import socket 
 from dnslib import DNSRecord, DNSHeader, RR, A, QTYPE
+
+
+# Temporary blocklist for testing 
+# Later will load from /blocklists/blocklist.txt or something 
+blocklist = {
+    'ads.google.com.',
+    'doubleclick.net.',
+    'googleadservices. com.',
+    'ads.youtube.com.',
+}
+
 
 # Moved the dict to outside of the function because the comments are crowding the code a little bit 
 type_names = {
@@ -24,13 +36,90 @@ type_names = {
 # - Client sends a query packet asking "what is the IP for domain x?(like mozilla.org or google.com)"
 # - Server responds with an answer packet containing the IP address for that domain
 
-def create_dns_response(dns_query, ip_address):
+# Upstream DNS server (Google Public DNS)
+UPSTREAM_DNS = '8.8.8.8'
+UPSTREAM_PORT = 53
+
+def is_blocked(domain):
     """
-    Creates a DNS response packet
+    Checks if a domain is in the blocklist
+
+    Checks for:
+    1. If the domain itself is blocked
+    2. If any parent domain is blocked (e.g., if "ads.google.com" is queried, and "google.com" is blocked, then ads.google.com should also be blocked
+    3. If any subdomain matches a blocked domain (e.g., if "tracker.ads.google.com" is queried, and "ads.google.com" is blocked, then tracker.ads.google.com should also be blocked)
+
+    Args:
+        domain (str): The domain name to check(e.g., "ads.google.com")
+
+    Returns:
+        bool: True if the domain is blocked, False if allowed
+    """
+
+    # Direct match 
+    if not domain.endswith('.'):
+        domain += '.'  # Ensure domain ends with a dot for normalization
+    
+    if domain in blocklist:
+        return True
+    
+
+    # Check if any subdomain matches a blocked domain
+    # E.g., if "tracker.ads.google.com" is queried, and "ads.google.com" is blocked, then tracker.ads.google.com should also be blocked
+    for blocked_domain in blocklist:
+        if domain.endswith('.' + blocked_domain) or domain.endswith(blocked_domain):
+            return True
+
+    # Check if any parent domain is in the blocklist
+    # E.g., if "ads.google.com" is queried, and "google.com" is blocked, then ads.google.com should also be blocked
+    parts = domain.split('.')
+    for i in range(len(parts) - 1):
+        parent_domain = '.'.join(parts[i:])
+        if parent_domain in blocklist:
+            return True
+        
+    return False
+
+def query_upstream_dns(query_data):
+    """
+    Forwards the DNS query to an upstream DNS server and returns the response
+
+    Args:
+        query_data (bytes): The original DNS query packet in bytes
+    Returns:
+        bytes: The response from the upstream DNS server in bytes, or None if it fails
+    """
+
+    try: 
+        # Create a UDP socket to communicate with the upstream DNS server
+        upstream_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+        # Set timeout for the socket so it doesnt hang forever
+        upstream_socket.settimeout(5) # 5 seconds timeout
+
+        # Send the query to the upstream DNS server
+        upstream_socket.sendto(query_data, (UPSTREAM_DNS, UPSTREAM_PORT))
+
+        # Receive the response from the upstream DNS server
+        response_data, _ = upstream_socket.recvfrom(512)
+
+        upstream_socket.close() # Close the socket after use
+
+        return response_data
+    
+    except socket.timeout:
+        print(f"Timeout querying upstream DNS server {UPSTREAM_DNS}")
+        return None
+    except Exception as e:
+        print(f"Error querying upstream DNS server: {e}")
+        return None
+
+def create_blocked_response(dns_query):  # Changed function name to create_blocked_response because it fits its purpose better
+    """
+    Creates a DNS response packet that blocks the domain by returning 0.0.0.0
 
     Args:
         dns_query (DNSRecord): The original DNS query
-        ip_address (str): The IP address to respond with(return)
 
     Returns:
         bytes: The DNS response packet in bytes ready to send 
@@ -44,17 +133,19 @@ def create_dns_response(dns_query, ip_address):
             aa = 1,               # AA=1 means authoritative(like sudo? idk if thats the case)
             ra = 1                # RA=1 means recursion is available(Allows to ask others)
         ),
-        q = dns_query.q # Echo back the original question
+        q = dns_query.q 
     )
 
     # Add the answer (the IP address)
     # RR = Resource Record(the answer to the question > query/response(again, obvious))
     # A = Address record (Ipv4)
+
+    # Add answer point to nowhere (0.0.0.0 = blocked)
     response.add_answer(
         RR(
             rname=dns_query.q.qname, # The domain name being queried(or asked about)
             rtype=QTYPE.A,          # Type A query (IPv4 address)
-            rdata=A(ip_address),   # The actual IP address to return 
+            rdata=A('0.0.0.0'),   # Blocks the domain
             ttl=60                # TTL = Time to live (how long the client can cache this response) in seconds
         )
     )
@@ -63,7 +154,7 @@ def create_dns_response(dns_query, ip_address):
 
 def start_dns_server():
     """
-    Starts a basic DNS server that listens on port 53 
+    Starts a basic DNS server that blocks ads(soon) and forwards legitimate queries 
     """
 
     # Create the UDP socket
@@ -73,11 +164,12 @@ def start_dns_server():
     # Bind the socket to all interfaces(0.0.0.0) on port 53
     # Port 53 is the standart DNS port
     # Note: need sudo/admin to bind ports below 1024/ Why? Priviledged ports, Why? Security reasons. Dont really understand this part. Will read more later ig 
-    server_adress = ('0.0.0.0', 53)
-    server_socket.bind(server_adress) # Why not just server_socket.bind(('', 53)) ? Guess if I want to change the IP later or make it a variable
+    server_socket.bind(('0.0.0.0', 53)) # Changed to server_socket.bind(('0.0.0.0', 53)) because I want to (cleaner)
 
     print("DNS server started on port 53")
-    print("Waiting for DNS queries... \n") 
+    print(f"UPSTREAM DNS: {UPSTREAM_DNS}") 
+    print(f"Blocking {len(blocklist)} domains")
+    print("Waiting for DNS queries...\n")
 
     # Main server loop 
     while True:
@@ -99,19 +191,41 @@ def start_dns_server():
             print(f"  Query from {client_address[0]}:{client_address[1]}") # Tuple with (IP, port)
             print(f"  Domain: {domain}") 
             print(f"  Type: {query_type_name}")
-            print(f"  Packet size : {len(data)} bytes\n") # \n instead of a new print() because that was retarded and idk why i did that before
+            # Removed packet size print to reduce clutter
 
-            # For now, return a fake ip address for all queries
-            # This will block everything (all domains point to nowhere)
-            fake_ip = "0.0.0.0" # 0.0.0.0 = nowhere = blocked 
-
-            # Create and send DNS response(Only for A type queries for now)
-            if query_type == 1: # Type A query(IPv4), qtype 1 = A
-                response= create_dns_response(dns_query, fake_ip)
-                server_socket.sendto(response, client_address) # sendto(data, address)
-                print(f"  Responded with fake IP {fake_ip}")
+            # Checks if domain is blocked 
+            if is_blocked(domain):
+                # BLOCK : Return to 0.0.0.0
+                print("  Domain is BLOCKED")
+                # Create and send DNS response(Only for A type queries for now)
+                if query_type == 1: # Type A query(IPv4), qtype 1 = A
+                    response= create_blocked_response(dns_query)
+                    server_socket.sendto(response, client_address) # sendto(data, address)
+                    print(f"  Responded with 0.0.0.0")
+                else:
+                    print(f"  Unsupported query type {query_type_name}, no response sent.\n")
             else:
-                print(f"  Unsupported query type {query_type_name}, no response sent.\n")
+                # ALLOW: Forward to upstream DNS server
+                print(f"  ALLOWED - Forwarding to {UPSTREAM_DNS}")
+
+                response = query_upstream_dns(data)
+
+                if response:
+                    # Send upstream response back to client
+                    server_socket.sendto(response, client_address)
+
+                    # Parse response to see what IP was returned 
+                    try: 
+                        response_record = DNSRecord.parse(response)
+                        if response_record.rr:
+                            ip = str(response_record.rr[0].rdata)
+                            print(f"  Responded with IP: {ip}\n")
+                        else:
+                            print("  Forwarded response: No answer")
+                    except:
+                        print("  Forwarded response")
+                else:
+                    print("  Failed to get upstream response\n")
 
         except Exception as e:
             print(f"Error parsing DNS query from {client_address}: {e}")
@@ -120,6 +234,7 @@ def start_dns_server():
 if __name__ == "__main__":
     print("=" * 50)
     print("DNS Adblocker - Learning version")
+    print("Now forwarding to upstream DNS")
     print("=" * 50 + "\n") # Same as before, the print was retarded
 
     try:
